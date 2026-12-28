@@ -1,0 +1,4 @@
+build/
+/*.uf2
+.vscode/
+__pycache__/
