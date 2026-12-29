@@ -103,7 +103,7 @@ irq set 0 ; 告诉rgb_de一行数据刷完了 ; Tell rgb_de that a row of data h
 .define public T2 9 ; hsync BackPorch
 
 
-pull block side 0
+; OSR loaded before enabling DE
 
 .wrap_target
 mov y, osr side 0 ; 保存高度到y                  ; Save the height to y
@@ -130,3 +130,21 @@ ActiveFor:
 .wrap
 
 
+
+
+; Y = 239. Hold each RGB565 sample across two PCLK rising edges.
+.program rgb_pair
+.wrap_target
+ mov x,y
+pair:
+ pull block
+ wait 1 pin 4
+ wait 0 pin 7
+ out pins,16
+ wait 1 pin 7
+ wait 0 pin 7
+ wait 1 pin 7
+ jmp x-- pair
+ irq set 0
+ wait 0 pin 4
+.wrap

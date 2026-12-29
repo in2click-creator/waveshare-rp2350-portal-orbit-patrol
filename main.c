@@ -4,10 +4,32 @@
 #include "hardware/pwm.h"
 #include "hardware/clocks.h"
 #include <math.h>
+#include "hardware/adc.h"
+#include "hardware/structs/qmi.h"
+#include "pico/multicore.h"
 static uint16_t screen[480*480] __attribute__((aligned(4)));
 static pio_rgb_info_t rgb={.width=480,.height=480,.transfer_size=38400,
- .framebuffer1=screen,.pclk_freq=12500000,.mode.enabled_transfer=false};
+ .framebuffer1=screen,
+#ifdef FLIP565
+ .pclk_freq=9375000,
+#else
+ .pclk_freq=12500000,
+#endif
+ .mode.enabled_transfer=false};
 static bsp_display_info_t display={.width=480,.height=480,.brightness=85,.user_data=&rgb};
+#ifdef FLIP565
+static uint16_t *backPage=screen+240*480;
+extern void lcd_swap(void);
+static inline uint16_t pixel(unsigned c){return c;}
+static void flip(void){
+ lcd_swap();
+ backPage=backPage==screen?screen+240*480:screen;
+}
+#define clearUI() memset(backPage,0,480*480)
+#else
+#define clearUI() memset(screen,0,sizeof(screen))
+static inline void flip(void){}
+#endif
 static int addr;
 static bool readreg(uint8_t r,uint8_t *b,int n){
  return i2c_write_timeout_us(i2c1,addr,&r,1,true,3000)==1 &&
@@ -23,13 +45,20 @@ static void touchInit(void){
  int prev=addr;addr=0x15;wr(0x15,1);sleep_ms(100);wr(0xfe,255);wr(0,0);addr=prev;
 }
 // Require a clean release before another tap.
+static uint16_t *stripeUI;static int origin;
 static void box(int x,int y,int w,int h,uint16_t c){
- for(int j=y;j<y+h;j++)for(int i=x;i<x+w;i++)screen[j*480+i]=c;
+ int end=y+h;
+ if(stripeUI){if(y<origin)y=origin;if(end>origin+20)end=origin+20;}
+ for(int j=y;j<end;j++){
+ if((unsigned)j>=480)continue;
+ int left=x<0?0:x,right=x+w>480?480:x+w;
+ for(int i=(left+1)/2;i<(right+1)/2;i++)backPage[j*240+i]=c;
+ }
 }
 static void labelAt(int center,const char *s,int y,int z,int col){
- static const char keys[]="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+ static const char keys[]="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ/";
  static const char *glyph[]={"75557","26227","71747","71717","55711","74717","74757","71111","75757","75717",
- "25755","65656","74447","65556","74647","74644","74557","55755","72227","11152","55655","44447","57755","57775","75557","75744","75573","75655","74717","72222","55557","55552","55775","55255","55222","71247"};
+ "25755","65656","74447","65556","74647","74644","74557","55755","72227","11152","55655","44447","57755","57775","75557","75744","75573","75655","74717","72222","55557","55552","55775","55255","55222","71247","11244"};
  int len=0;while(s[len])len++;
  int x=center-(4*len-1)*z/2;
  for(;*s;s++,x+=4*z)for(int k=0;keys[k];k++)if(*s==keys[k])
@@ -95,28 +124,41 @@ static void rotateView(V a,V g,float dt){
  w=mul(w,dt);
  X=norm(add(X,cross(w,X)));Y=add(Y,cross(w,Y));Z=norm(cross(X,Y));Y=cross(Z,X);
 }
-static unsigned char frame[45400];
-static int offset[240],halfwidth[240];
+#define ROWS 20
+static int row;
+#define frame ((uint16_t (*)[240])(backPage+240*row))
+static uint8_t halfwidth[240];
 static uint16_t pal[256];
 static int rgb565(int r,int g,int b){return ((r>>3)<<11)|((g>>2)<<5)|(b>>3);}
 static void palette(void){
- int total=0;
+ 
  for(int y=0;y<240;y++){
  int n=(int)sqrtf(14400-(y-120)*(y-120));
- halfwidth[y]=n;offset[y]=total+n-120;total+=2*n;
+ halfwidth[y]=n;
  }
- pal[0]=0x0023;pal[1]=0x424e;pal[2]=0x84b7;pal[3]=0xb71f;pal[4]=0xffff;
- pal[5]=0xff49;pal[6]=0x24fd;pal[7]=0x12ec;pal[8]=0xfbe9;
+ pal[0]=pixel(0x0023);pal[1]=pixel(0x424e);pal[2]=pixel(0x84b7);pal[3]=pixel(0xb71f);pal[4]=pixel(0xffff);
+ pal[5]=pixel(0xff49);pal[6]=pixel(0x24fd);pal[7]=pixel(0x12ec);pal[8]=pixel(0xfbe9);
  for(int i=0;i<64;i++){
- pal[16+i]=rgb565(8+i*2,9+i*3,40+i*3);
- pal[80+i]=rgb565(13+i*3,14+i*2,30+i);
- pal[144+i]=rgb565(28+i*3,12+i,42+i*3);
- pal[208+i%48]=rgb565(3+i,25+i*3,65+i*3);
+ pal[16+i]=pixel(rgb565(8+i*2,9+i*3,40+i*3));
+ pal[80+i]=pixel(rgb565(13+i*3,14+i*2,30+i));
+ pal[144+i]=pixel(rgb565(28+i*3,12+i,42+i*3));
+ pal[208+i%48]=pixel(rgb565(3+i,25+i*3,65+i*3));
  }}
 static void px(int x,int y,int c){
- if((unsigned)y<240 && x>=120-halfwidth[y] && x<120+halfwidth[y])frame[offset[y]+x]=c;
+ if((unsigned)y<240 && x>=120-halfwidth[y] && x<120+halfwidth[y]){
+ int j=2*y-row;
+ if((unsigned)j<ROWS){frame[j][x]=frame[j+1][x]=pal[c];}
+ }
 }
 static void line(int x,int y,int u,int v,int c){
+ if((y<row/2&&v<row/2)||(y>=(row+ROWS)/2&&v>=(row+ROWS)/2))return;
+ if(y==v){
+ int l=x<u?x:u,r=x>u?x:u;
+ if(l<120-halfwidth[y])l=120-halfwidth[y];
+ if(r>=120+halfwidth[y])r=119+halfwidth[y];
+ if(l<=r)for(int j=0;j<2;j++)for(int x=l;x<=r;x++)frame[2*y-row+j][x]=pal[c];
+ return;
+ }
  int dx=abs(u-x),dy=-abs(v-y),sx=x<u?1:-1,sy=y<v?1:-1,e=dx+dy;
  while(1){px(x,y,c);if(x==u&&y==v)break;int d=2*e;
  if(d>=dy){e+=dy;x+=sx;}if(d<=dx){e+=dx;y+=sy;}}
@@ -125,74 +167,98 @@ static bool project(V p,int *x,int *y){
  if(p.z<.075f)return false;
  *x=120+(int)(146*p.x/p.z);*y=120+(int)(146*p.y/p.z);return true;
 }
-// Fixed sky, generated once. Packed directions keep SRAM available for display DMA.
-static int8_t stars[1152][3];
+static void skyInit(void);
+enum {GEO,METAL,TRAIL,PULSE,LIGHTS,PLANET,FPS,AUTOLOD,DUAL,ENGINE,ATMOS,NIGHT,MOON,CLOUDS,STARCOL,NEBULA,RINGS,METEOR,RELIEF,TWILIGHT,DEBRIS,EMBERS,CABIN,SWAY,SHAKE,STABLE,WORLD,SIZESEL,BOSS,WRECK,OPTIONS};
+static uint8_t opt[OPTIONS]={1,1,2,1,1,2,1,1,1,1,0,0,1,1,0,0,1,0,0,0,0,0,1,1,0,1,0,0,1,2};
+static int paint=-1;
+static unsigned tick,fps;
+static unsigned drawMS,waitMS,frameWait,frameStart;
+static void meter(void){
+ static unsigned prev,n;
+ tick=time_us_32();
+ if(!prev||tick-prev>1500000){prev=tick;n=0;}
+ else if(++n&&tick-prev>=500000){fps=(n*1000000u+(tick-prev)/2)/(tick-prev);prev=tick;n=0;}
+ frameStart=tick;frameWait=0;
+}
+#include "stats.h"
+#include "system.h"
+static int8_t stars[340][3];
 static void skyInit(void){
- for(int i=0;i<1152;i++){
- float z=(i+.5f)/576-1,r=sqrtf(1-z*z),t=i*2.399963f+(rand()%100)*.001f;
- stars[i][0]=126*r*cosf(t);stars[i][1]=126*r*sinf(t);stars[i][2]=126*z;
+ V group=direction();
+ for(int i=0;i<340;i++){
+ V p=direction();
+ if(i%17==0)group=p;
+ else if(i%17<4)p=norm(add(group,mul(p,.14f)));
+ stars[i][0]=126*p.x;stars[i][1]=126*p.y;stars[i][2]=126*p.z;
  }}
 static void sky(void){
- memset(frame,0,sizeof frame);
- for(int i=0;i<1152;i++){
+ memset(frame,0,ROWS*480);
+ if(!row){pal[80+63]=pixel(0xfdd0);pal[144+47]=pixel(0x9eff);}
+ if(opt[NEBULA]){
+ for(int i=0;i<3;i++){
+ int cx,cy;if(!project(view(norm((V){stars[i*37][0],stars[i*37][1],stars[i*37][2]})),&cx,&cy))continue;
+ if(i<3&&opt[NEBULA]){
+ // Irregular wisps anchored in sky coordinates, no solid silhouette.
+ if(abs(cy-row/2)<74)for(int j=0;j<14;j++){
+ int u=cx+j*7-46,v=cy+j*3-20+(j*j*17%19)-9;
+ int rad=7+(j*13%11);
+ for(int y=row/2;y<(row+ROWS)/2;y++){
+ int dy=y-v;if(abs(dy)>=rad)continue;
+ for(int x=u-rad;x<=u+rad;x++){
+ if((unsigned)x>=240)continue;
+ int dx=x-u,h=rad*rad-dx*dx-dy*dy;
+ if(h<=0)continue;
+ unsigned noise=(unsigned)(x-cx)*314159u+(unsigned)(y-cy)*271829u;
+ int f=(h*8/(rad*rad))+(int)((noise^(noise>>5))&3)-3;
+ if(f>0){int k=y*2-row;uint16_t c=i==1?rgb565(3*f,f,5*f):rgb565(f,2*f,5*f);
+ frame[k][x]=frame[k+1][x]=c;}
+ }
+ }
+ }}
+ }}
+ unsigned ms=tick/1000%13000;
+ if(opt[METEOR]&&ms<500){int x=36+ms/3,y=34+ms/6;line(x-17,y-9,x,y,2);px(x,y,4);}
+ static int16_t points[340][3];static int visible;
+ if(!row){
+ visible=0;
+ for(int i=0;i<340;i++){
  int8_t *s=stars[i];V p=view((V){s[0],s[1],s[2]});int x,y;
  if(p.z<80||!project(p,&x,&y))continue;
- if(i%19==0){line(x-2,y,x+2,y,2);line(x,y-2,x,y+2,2);}
- px(x,y,i%19?1+i%4:4);
+ points[visible][0]=x;points[visible][1]=y;points[visible++][2]=i;
+ }}
+ for(int k=0;k<visible;k++){
+ int x=points[k][0],y=points[k][1],i=points[k][2];
+ if(2*y<row-4||2*y>=row+ROWS+4)continue;
+ if(i%43==0){line(x-2,y,x+2,y,2);line(x,y-2,x,y+2,2);}
+ px(x,y,opt[STARCOL]&&i%5==0?(i%10?143:191):i%43?1+i%4:4);
+ if(opt[STARCOL]&&i%13==0){px(x+1,y,2);px(x,y+1,1);}
  }}
 extern unsigned scanline(void);
 static void present(void){
- uint32_t start=time_us_32();
- while((scanline()<395||scanline()>425)&&time_us_32()-start<30000)tight_loop_contents();
- for(int y=0;y<240;y++){
- uint32_t *p=(uint32_t*)(screen+y*960);
- for(int x=120-halfwidth[y];x<120+halfwidth[y];x++){
- uint32_t c=pal[frame[offset[y]+x]];p[x]=p[240+x]=c|(c<<16);
- }}
+ // Direct writes to the hidden page; no band copy.
+ if(row==480-ROWS){
+ unsigned dt=time_us_32()-frameStart;
+ waitMS=(frameWait+500)/1000;drawMS=(dt-frameWait+500)/1000;
+ }
 }
+#define STRIPES for(row=0;row<480;row+=ROWS)
 static void title(const char *msg){
- memset(screen,0,sizeof screen);label("PORTAL",155,11,0x4fff);label(msg,270,5,0xffff);
+ clearUI();label("PORTAL",155,11,0x4fff);label(msg,270,5,0xffff);flip();
 }
 static void initColors(void){
- pal[0]=0x0001;pal[9]=0xe904;pal[10]=0x8004;pal[11]=0x0864;pal[12]=0x57f7;
- pal[13]=0xff56;pal[14]=0xb33e;pal[15]=0x0130;
+ pal[0]=pixel(0x0001);pal[9]=pixel(0xe904);pal[10]=pixel(0x8004);pal[11]=pixel(0x0864);pal[12]=pixel(0x57f7);
+ pal[13]=pixel(0xff56);pal[14]=pixel(0xb33e);pal[15]=pixel(0x0130);
  for(int i=0;i<64;i++){
- pal[16+i]=rgb565(3+i/4,12+2*i,48+3*i);
- pal[80+i]=rgb565(16+3*i,18+3*i,29+3*i);
- pal[144+i]=rgb565(55+3*i,24+2*i,15+i);
+ pal[16+i]=pixel(rgb565(3+i/4,12+2*i,48+3*i));
+ pal[80+i]=pixel(rgb565(16+3*i,18+3*i,29+3*i));
+ pal[144+i]=pixel(rgb565(55+3*i,24+2*i,15+i));
  }}
-// Intersect the sky with a spherical cap. The limb stays visible even
-// when the centre of the primary is behind the viewer.
-static void ocean(void){
- V d=view(norm((V){-.57f,.66f,.78f}));
- if(d.z<.31f)return;
- for(int y=1;y<240;y++){
- int j=y-120;
- float h=d.y*j+d.z*146,zz=21316+j*j;
- for(int i=-halfwidth[y];i<halfwidth[y];i++){
- float l=h+d.x*i;
- if(l<=0)continue;
- float q=l*l-.794f*(zz+i*i);
- if(q<0)continue;
- int c=6;
- if(q>235){
- float a=i*X.x+j*X.y+146*X.z,b=i*Y.x+j*Y.y+146*Y.z;
- int u=(int)(a+300),v=(int)(b+300+.23f*a+.00012f*q);
- unsigned noise=((u/3)*13007u+(v/2)*7907u);noise^=noise>>5;
- int band=(v+(int)((noise>>4)&3)+((u>>3)&3))&31;
- int light=58-(int)(q*.008f);if(light<3)light=3;
- c=16+light;
- if(band<4||((band==13||band==14)&&((noise>>3)&3)))c=80+light;
- if(q<420)c=3;
- }
- frame[offset[y]+120+i]=c;
- }}}
 static void satellite(V pos,int r,int kind){
  V p=view(norm(pos));int x,y;if(p.z<.48f||!project(p,&x,&y))return;
  V axis=view(norm(cross(pos,(V){.34f,1,0})));
  float f=1/sqrtf(axis.x*axis.x+axis.y*axis.y+.00001f);
- int w=kind==1?r*3:r;
- for(int j=-w;j<=w;j++)for(int i=-w;i<=w;i++){
+ int w=kind==1?r*3:r;if(2*(y+w)<row||2*(y-w)>=row+ROWS)return;
+ for(int j=-w;j<=w;j++)if(2*(y+j)>=row&&2*(y+j)<row+ROWS)for(int i=-w;i<=w;i++){
  float a=f*(axis.x*i+axis.y*j),b=f*(axis.x*j-axis.y*i);
  float ring=(a*a+18*b*b)/(r*r);
  int d=r*r-i*i-j*j,c=0;
@@ -201,151 +267,69 @@ static void satellite(V pos,int r,int kind){
  if(kind==0&&((a+4)*(a+4)+(b+2)*(b+2)<8||(a-3)*(a-3)+(b-4)*(b-4)<4))k-=13;
  if(kind==1)k+=((int)(b+16)%4)*3;
  if(k<1)k=1;if(k>63)k=63;
- c=kind==2?144+k:kind==1?144+k:80+k;
+ c=kind==2?(theme%2?80:144)+((k*3)>>2):kind==1?144+((k*3)>>2):80+k;
  }
  if(kind==1&&(d<0||b>0)&&ring>1.7f&&ring<6.4f)c=ring<3?13:ring<4?159:ring<5.4f?5:8;
  if(c)px(x+i,y+j,c);
  }}
 static void backdrop(void){
- sky();satellite((V){-.58f,-.33f,1},11,0);
- satellite((V){.49f,-.49f,1},8,1);satellite((V){-.2f,.17f,-1},5,2);
- ocean();
+ unsigned bt=sampling?time_us_32():0;
+ sky();
+ if(opt[PLANET]&&(opt[MOON]||world==BINARY))satellite(moons[0],world==BINARY?26:14,0);
+
+ if(sampling){unsigned t=time_us_32();work[SKY]+=t-bt;bt=t;}
+ ocean(row);
+ if(sampling)work[PLAN]+=time_us_32()-bt;
  for(int i=0;i<60;i++){
- float a=i*.104719755f;int r=i%5?116:111;
- line(120+r*cosf(a),120+r*sinf(a),120+118*cosf(a),120+118*sinf(a),i%5?7:6);}
+ static float cs[60],sn[60];if(!row){cs[i]=cosf(i*.104719755f);sn[i]=sinf(i*.104719755f);}int r=i%5?116:111;
+ line(120+r*cs[i],120+r*sn[i],120+118*cs[i],120+118*sn[i],i%5?7:6);}
 }
-static unsigned lives=3,difficulty=0;
+static unsigned lives=5,difficulty=0;
 static float damage;
-static void ship(int x,int y,int r,int slope,int type,bool glow){
- for(int i=-r;i<=r;i++){
- int u=abs(i)*32/r,mid=y+i*slope/12;
- for(int j=-r*2/3;j<=r*2/3;j++){
- int v=j*32/r,w=abs(v),c=0;
- if(type==0){
- // Twin swept shields with tapered tips and offset running lights
- if(w<=2&&u<23)c=v<0?2:1;
- if(u>=16+w/4&&u<=32-w/3&&w<21){
- c=u<19+w/4?3:u>29-w/3?9:w<3?8:w>17?4:15;
- if(w>6&&w<10)c=7;
- }
- if(u*u+v*v<=123)c=(u*u+v*v>85)?2:v<-4?3:v<3?6:1;
- if(u*u+v*v<30)c=11; if(u*u+v*v<13)c=9; if(u<2&&w<2)c=5; if(u>=20&&u<=26&&w<2)c=10;
- }else{
- if(u>=5&&w>=u/2-3&&w<=u/2+3)c=w<u/2?9:10;
- if(u>=13&&u<=18&&w>=5&&w<=12)c=v<0?3:2;
- if(u>26&&w>=12&&w<=18)c=5;
- if(u<9&&w<13-u)c=u<4?(v<-4?6:4):9;
- if(u<3&&w<4)c=15;
- }
- if(c)px(x+i,mid+j,glow?4:c);
- }}
-}
-static void cockpit(int flash){
- for(int s=-1;s<=1;s+=2){
- // Both emitters and beams use the same diagonal through the sight.
- for(int i=56;i<=98;i++){
- int w=i<61?i-53:8+(i-61)/6;
- for(int k=-w;k<=w;k++){
- int c=abs(k)==w?2:k<-w+3?1:11;
- if(abs(k)<=1&&i<78)c=flash?4:6;
- if(k>3&&i>68&&i<83&&(i%6)<3)c=5;
- px(120+s*(i+k),120+i-k,c);
- px(120+s*(i+k),121+i-k,c);
- }}
- line(120+s*5,120,120+s*12,120,12);
- line(120,120+s*5,120,120+s*12,12);
- if(flash)for(int k=-3;k<=3;k++)line(120+s*56+k,176,120+k,120,k==0?4:abs(k)==1?9:10);
- }
- px(120,120,4);
- for(int j=0;j<20;j++){
+#include "styles.h"
+static void cockpit(float remaining){
+ overlay(remaining);
+ if(row<55||row+ROWS>425)for(int j=0;j<20;j++){
  int w=43-j/2;
  line(120-w,7+j,120+w,7+j,j==19?(damage>0?9:6):11);
  line(120-w,232-j,120+w,232-j,j==19?7:11);
  }
 }
-typedef struct {V start,step;float age,life;int hp;float glow;} Ship;
-static Ship fleet[6];
 static V burst;
 static float laser,sparks;
 static unsigned score;
 static bool sound=false;
 static uint32_t toneStart;
 static int pitch;
+typedef struct {unsigned short hz,ms;} Note;
+static const Note wow[]={{392,95},{494,95},{587,95},{784,135},{988,130},{1175,180},{988,130},{1568,580},{0,0}};
+static const Note sad[]={{523,280},{466,270},{392,330},{311,350},{294,300},{196,950},{0,0}};
+static const Note *song;
+static uint32_t musicStart;
+static void tune(const Note *n){song=sound?n:NULL;musicStart=time_us_32();pitch=0;}
 static void beep(int hz){
  if(!sound)return;
  pitch=hz;toneStart=time_us_32();
 }
 static void audio(void){
+ if(!sound)song=NULL;
+ if(song){
+ unsigned elapsed=(time_us_32()-musicStart)/1000;
+ while(song->ms&&elapsed>=song->ms){elapsed-=song->ms;musicStart+=song->ms*1000;song++;}
+ if(song->ms){
+ unsigned period=clock_get_hz(clk_sys)/16/song->hz;
+ pwm_set_wrap(0,period-1);pwm_set_chan_level(0,0,elapsed+14<song->ms?period/3:0);return;
+ }
+ song=NULL;
+ }
  unsigned ms=(time_us_32()-toneStart)/1000;
  if(!sound||ms>=110||!pitch){pwm_set_chan_level(0,0,0);pitch=0;return;}
  unsigned period=clock_get_hz(clk_sys)/16/(pitch*(140-ms)/140);
  pwm_set_wrap(0,period-1);pwm_set_chan_level(0,0,period/3);
 }
-static V world(V p){return (V){dot(X,p),dot(Y,p),dot(Z,p)};}
-static void spawn(int i,bool first){
- float sign=i&1?1:-1;
- float a=first?i*.8f:(rand()%628)*.01f;
- V path={cosf(a),sinf(a),0};
- V start=mul(path,sign*1.35f),end=mul(path,-sign*1.35f);
- start.z=end.z=1.6f;
- float miss=(rand()%100-50)*.005f;
- start.y+=miss;end.y+=miss;
- if(i%3==0){
- start=mul(path,.48f);start.z=2.7f;start.y-=.25f;
- end=(V){0,0,.175f};
- }
- if(first&&i==1){start=(V){-.92f,.23f,1.6f};end=(V){1.2f,-.3f,1.6f};}
- fleet[i]=(Ship){world(start),world(add(end,mul(start,-1))),first&&i>=2?-i*1.3f:0,i%3==0?7.5f:5+i*.8f,(int)difficulty+1,0};
-}
-static void play(float dt,bool fire){
- damage-=dt;laser-=dt;sparks-=dt;
- if(fire){laser=.115f;beep(1940);}
- backdrop();
- int hit=-1;V impact={0};float best=10000;
- for(int i=0;i<6;i++){
- Ship *s=&fleet[i];s->age+=dt;s->glow-=dt;
- if(s->age<0)continue;
- if(s->age>s->life){
- if(i%3==0&&lives){lives--;damage=.45f;beep(345);}
- spawn(i,false);if(!lives)break;continue;}
- float phase=s->age/s->life;
- if(i%3==0)phase=phase*(2-phase);
- V pos=add(s->start,mul(s->step,phase)),p=view(pos);
- int x=0,y=0;bool visible=project(p,&x,&y);
- if(i%3==0&&s->life-s->age<2.2f){
- float len=sqrtf(p.x*p.x+p.y*p.y)+.001f;
- int u=120+105*p.x/len,v=120+105*p.y/len;
- if(!visible||(x-120)*(x-120)+(y-120)*(y-120)>10000){
- line(u-3,v,u+3,v,9);line(u,v-3,u,v+3,9);}
- }
- if(!visible)continue;
- int r=(int)(19/p.z);if(r>91)r=91;
- if(x<-r||y<-r||x>240+r||y>240+r)continue;
- int dx=x-120,dy=y-120;
- if(lives&&fire&&abs(dx)<=r+4&&abs(dy-dx*(i%3==0?0:i%2?3:-3)/12)<=r*2/3+4&&p.z<best){
- best=p.z;hit=i;impact=pos;}
- ship(x,y,r,i%3==0?0:i%2?3:-3,i%2,s->glow>0);
- }
- if(hit>=0&&lives){
- if(--fleet[hit].hp>0){fleet[hit].glow=.09f;beep(1120);}
- else {burst=impact;score++;if(score%5==0)lives++;sparks=.45f;spawn(hit,false);fleet[hit].age=-2;beep(690);}}
- int x,y;
- if(sparks>0&&project(view(burst),&x,&y)){
- float d=(.45f-sparks)*78;
- for(int k=0;k<23;k++){
- float a=k*2.4f,h=d*(.45f+.16f*(k%5));
- int u=x+h*cosf(a),v=y+h*sinf(a);
- line(u,v,u+3*cosf(a),v+3*sinf(a),sparks>.31f?4:k%2?8:5);}
- }
- cockpit(laser>0);present();
- char hud[28];
- snprintf(hud,sizeof hud,"LIFE %u",lives);
- label(hud,25,4,damage>0?0xf900:0x57ff);
- snprintf(hud,sizeof hud,"KILLS %04u",score%10000);
- label(hud,436,3,0xff69);
-}
+#include "patrol.h"
 enum {NONE,TAPPED,HELD};
-static int tx,ty;
+static int tx,ty,firstX;static bool tracking,playing;
 static int gesture(bool down,uint32_t now){
  static bool pressed,consumed;static uint32_t since;
  if(down){
@@ -356,30 +340,52 @@ static int gesture(bool down,uint32_t now){
 }
 static int input(void){
  uint8_t b[6];int old=addr;addr=0x15;
- bool ok=readreg(1,b,6);addr=old;if(!ok)return NONE;
+ bool ok=readreg(1,b,6);addr=old;if(!ok){if(playing&&levelLog)report.touch++;return NONE;}
  bool down=(b[1]&15)!=0;
  if(down){tx=((b[2]&15)<<8)|b[3];ty=((b[4]&15)<<8)|b[5];}
+ if(down&&!tracking)firstX=tx;tracking=down;
  return gesture(down,time_us_32());
 }
-static bool ended;static unsigned active;
+#include "hangar.h"
+#include "armory.h"
+#include "service.h"
+static bool ended;
 static void menu(bool paused){
  const char *names[]={"EASY","NORMAL","HARD"};
- backdrop();present();
+ tick=time_us_32();STRIPES{backdrop();present();}
  label("PORTAL",77,10,0x016c);label("PORTAL",72,10,0x57ff);
  label(ended?"GAME OVER":"ORBIT PATROL",136,5,ended?0xfb28:0xff69);
  box(39,180,194,60,0x0211);box(247,180,194,60,paused?0x03b4:0x0864);
  labelAt(136,"NEW GAME",198,5,0xffff);
  labelAt(344,"CONTINUE",198,5,paused?0xffff:0x636e);
- box(104,251,272,52,0x08eb);label(sound?"SOUND ON":"SOUND OFF",267,4,0xff69);
- box(124,314,232,51,0x0211);label(names[difficulty],327,5,0x57ff);
+ box(62,255,170,54,0x08eb);labelAt(147,sound?"SOUND ON":"SOUND OFF",272,4,0xff69);
+ box(248,255,170,54,0x0211);labelAt(333,names[difficulty],272,4,0x57ff);
+ box(80,320,152,50,0x0311);labelAt(156,"GRAPHICS",335,4,0xffff);
+ box(248,320,152,50,0x4211);labelAt(324,"ARMORY",335,4,0xff69);
  char buf[32];snprintf(buf,sizeof buf,"KILLS %04u",score%10000);
- box(144,376,192,32,0x0864);label(buf,382,4,0xffff);
+ box(144,380,192,32,0x0864);label(buf,386,4,0xffff);flip();
 }
 int main(void){
+#if PORTAL_MHZ == 200
+ // Keep flash SCK <= 66.7 MHz. Flush the divider write via uncached XIP.
+ uint32_t timing=qmi_hw->m[0].timing;
+ unsigned div=timing&QMI_M0_TIMING_CLKDIV_BITS;
+ if(div&&div<3){
+ qmi_hw->m[0].timing=(timing&~QMI_M0_TIMING_CLKDIV_BITS)|3u;
+ __dsb();
+ (void)*(volatile const uint32_t *)XIP_NOCACHE_NOALLOC_BASE;
+ __dsb();__isb();
+ }
+ div=qmi_hw->m[0].timing&QMI_M0_TIMING_CLKDIV_BITS;
+ if(div>=3||!div)set_sys_clock_khz(200000,false);
+#endif
+ rgb.pclk_freq=clock_get_hz(clk_sys)/16;
+ adc_init();adc_set_temp_sensor_enabled(true);adc_select_input(ADC_TEMPERATURE_CHANNEL_NUM);
  bsp_display_interface_t *lcd;
  bsp_display_new_st7701(&lcd,&display);lcd->init();
  gpio_set_function(0,GPIO_FUNC_PWM);pwm_set_clkdiv(0,16);pwm_set_enabled(0,true);
- palette();initColors();skyInit();busInit(false);touchInit();
+ multicore_launch_core1(planetWorker);
+ palette();initColors();systemInit();skyInit();busInit(false);touchInit();
  bool started=false;
  for(;;){
  title("HOLD STILL");
@@ -387,38 +393,47 @@ int main(void){
  title("IMU RETRY");sleep_ms(700);busInit(true);touchInit();
  }
  for(;;){
- memset(screen,0,sizeof screen);menu(started);
+ clearUI();menu(started);
  for(;;){
  audio();sleep_ms(9);
  if(input()!=TAPPED)continue;
- if(ty>=309&&ty<370&&tx>=120&&tx<360){difficulty=(difficulty+1)%3;beep(1050);menu(started);continue;}
- if(ty>=246&&ty<308&&tx>=98&&tx<382){
+ static unsigned taps,previous;
+ if(ty>=60&&ty<=135&&tx>=110&&tx<=370){
+ unsigned t=time_us_32();if(t-previous>750000)taps=0;previous=t;
+ if(++taps==5){taps=0;service();menu(started);}continue;}
+ taps=0;
+ if(ty>=315&&ty<375&&tx>=75&&tx<405){if(tx<240)hangar();else armory();menu(started);continue;}
+ if(ty>=250&&ty<315&&tx>=244&&tx<422){difficulty=(difficulty+1)%3;beep(1050);menu(started);continue;}
+ if(ty>=250&&ty<315&&tx>=58&&tx<236){
  sound=!sound;beep(1330);menu(started);continue;}
  if(ty<175||ty>=245)continue;
  bool fresh=tx>=39&&tx<233;
  if(!fresh&&!(started&&tx>=247&&tx<441))continue;
  V a,g;if(sense(&a,&g))center(a);
  if(fresh){
- active=difficulty;ended=false;started=true;lives=3;damage=0;score=0;sparks=laser=0;
- for(int i=0;i<6;i++)spawn(i,true);}else difficulty=active;
- beep(1200);break;
+ active=difficulty;ended=false;started=true;lives=5;damage=0;score=0;sparks=laser=0;
+ warp=0;beginSector(true);if(opt[BOSS]>=2)arrive();}else {resumeDifficulty();resumeContent();if(dread.phase)lockView();}
+ song=NULL;beep(1200);break;
  }
- memset(screen,0,sizeof screen);
+ clearUI();
  int errors=0;uint32_t last=time_us_32();
  while(1){
+ if(levelLog)startLoop=time_us_32();
  audio();V a,g;
  if(!sense(&a,&g)){
- if(++errors>8){
+ if(levelLog)report.imu++;
+ if(++errors>8){if(levelLog)report.recovery++;
  pitch=0;audio();busInit(true);touchInit();title("HOLD STILL");
  while(!initIMU()){title("IMU RETRY");sleep_ms(600);busInit(true);}
  break;}
  continue;}
  errors=0;uint32_t now=time_us_32();float dt=fminf(.06f,(now-last)*1e-6f);last=now;
  rotateView(a,g,dt);
- int event=input();
+ drift+=fminf(1,dt*10)*(fmaxf(-13,fminf(13,(g.y-bias.y)*-9))-drift);
+ playing=true;int event=input();playing=false;
  if(event==HELD){center(a);laser=0;beep(950);break;}
  play(dt,event==TAPPED);
- if(!lives){started=false;ended=true;center(a);
+ if(!lives){started=false;ended=true;center(a);tune(sad);
  for(int j=0;j<35;j++){audio();input();sleep_ms(10);}break;}
  }
  }}

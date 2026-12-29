@@ -1,38 +1,28 @@
-# PORTAL: Orbit Patrol
+# PORTAL: Orbit Patrol · 21 Deck
 
-English | [Русский](README_RU.md)
+English | [Русский](README_RU.md) · [Version history 01–21 (RU)](CHANGELOG.md)
 
 Waveshare RP2350-Touch-LCD-2.1 · 480×480 · QMI8658 · Pico SDK
 
-Turn the display to look around. Tap anywhere to fire at the central reticle. Hold for 0.65 s to pause and recenter. Sound starts off. Easy / Normal / Hard require 1 / 2 / 3 hits. Start with three lives. Lose one per incoming ship that gets through; earn one every five kills.
+Tilt to aim, tap to fire, hold to pause. After ten kills you orbit a dreadnought. Destroy its turrets to advance.
 
-## [Portal-03.uf2](firmware/Portal-03.uf2) · [SHA-256](firmware/SHA256SUMS)
+**[Download Portal-21-Deck-200MHz.uf2](https://github.com/in2click-creator/waveshare-rp2350-portal-orbit-patrol/raw/refs/heads/main/firmware/Portal-21-Deck-200MHz.uf2)** · [SHA-256](firmware/SHA256SUMS) · [v03](firmware/Portal-03.uf2)
 
-Connect the data USB-C port. Hold BOOT, tap RST, release BOOT. Copy the UF2 to the RP2350 volume. This replaces the installed program. Hold still during calibration.
+The 200 MHz build is overclocked without a voltage change. See [build instructions](BUILD.md) for stock 150 MHz.
 
-Version 03 tested in simulation and on the Waveshare RP2350-Touch-LCD-2.1 board.
+Connect a USB-C data cable. Hold BOOT, tap RST, release BOOT. Copy the UF2 to the mounted drive. This replaces the installed program. Keep the board still during calibration.
 
-## Build
+![Portal 21 Deck](Portal-21-Preview.png)
 
-Pico SDK 2.2.0 · Arm GNU Toolchain 13.3.Rel1 · CMake · Ninja · Python 3
+## Graphics → Options
 
-~~~sh
-export PICO_SDK_PATH=/path/to/pico-sdk
-cmake -S . -B build -G Ninja -DPICO_NO_PICOTOOL=1
-cmake --build build
-python3 pack.py
-~~~
+- **FX 3/3 → BOSS**: TEST starts the encounter on New Game, ON after ten kills, OFF skips it.
+- **FX 3/3 → MAP / SIZE**: choose a world and size, including manual XL.
+- **WORLD 2/3 → CLOUDS**: disable clouds on TWIN if the frame rate drops.
 
-[MIT](LICENSE) · [Third-party notices](THIRD_PARTY.md)
+[Build](BUILD.md) · [MIT](LICENSE) · [Third-party notices](THIRD_PARTY.md)
 
-
-
-
-
-
-
-
-
+## Earlier gameplay
 
 https://github.com/user-attachments/assets/ca8c99e1-af34-4279-8be6-b20b6963517d
 

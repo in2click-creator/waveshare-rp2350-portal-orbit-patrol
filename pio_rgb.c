@@ -1,3 +1,4 @@
+#include "hardware/sync.h"
 #include "pio_rgb.h"
 #include "pio_rgb.pio.h"
 
@@ -18,11 +19,27 @@ static uint rgb_sm;
 static int rgb_dma_chan;
 
 static pio_rgb_info_t *g_pio_rgb_info;
-static uint16_t *buffer;
+#ifdef FLIP565
+static volatile unsigned front, pending;
+void lcd_swap(void){
+    __dmb();
+    pending=1;
+    while(pending)tight_loop_contents();
+    __dmb();
+}
+#endif
 
 uint16_t test_count = 0;
 void __no_inline_not_in_flash_func(dma_complete_handler)(void)
 {
+#ifdef FLIP565
+    if(pending)front^=1;
+    dma_channel_set_read_addr(rgb_dma_chan,(uint8_t*)g_pio_rgb_info->framebuffer1+front*480*480,true);
+    __dmb();
+    pending=0;
+    return;
+#endif
+
 
     test_count = (test_count + 1) % g_pio_rgb_info->transfer_index_max;
     // 中文：双缓存模式
@@ -300,7 +317,14 @@ static inline void rgb_program_init(PIO pio, uint sm, uint offset, uint pin, flo
     // creates state machine configuration object c, sets
     // to default configurations. I believe this function is auto-generated
     // and gets a name of <program name>_program_get_default_config
+    #ifdef FLIP565
+    pio_sm_config c = rgb_pair_program_get_default_config(offset);
+    sm_config_set_in_shift(&c,false,false,32);
+    sm_config_set_out_shift(&c,true,false,32);
+    sm_config_set_fifo_join(&c,PIO_FIFO_JOIN_TX);
+#else
     pio_sm_config c = rgb_program_get_default_config(offset);
+#endif
     // sm_config_set_out_shift(&c, true, false, 32);
     // Map the state machine's SET and OUT pin group to 16 pins, the `pin`
     // parameter to this function is the lowest one. These groups overlap.
@@ -343,7 +367,11 @@ static inline void rgb_program_init(PIO pio, uint sm, uint offset, uint pin, flo
 void pio_rgb_dma_init(pio_rgb_info_t *info)
 {
     dma_channel_config c0 = dma_channel_get_default_config(rgb_dma_chan);
-    channel_config_set_transfer_data_size(&c0, DMA_SIZE_16); // 16-bit transfers
+    #ifdef FLIP565
+    channel_config_set_transfer_data_size(&c0,DMA_SIZE_16);
+#else
+    channel_config_set_transfer_data_size(&c0, DMA_SIZE_16);
+#endif // 16-bit transfers
     channel_config_set_read_increment(&c0, true);
     channel_config_set_write_increment(&c0, false);
     channel_config_set_dreq(&c0, pio_get_dreq(RGB_COLOR_DATA_PIO, rgb_sm, true)); // set for pio2 sm 0
@@ -356,7 +384,7 @@ void pio_rgb_dma_init(pio_rgb_info_t *info)
         &c0,
         &RGB_COLOR_DATA_PIO->txf[rgb_sm], // RGB PIO2 TX FIFO
         NULL,                             // frame buffer
-        transfer_count,                   // size of frame buffer
+        transfer_count/2,                 // size of frame buffer
         false);
     bsp_dma_channel_irq_add(1, rgb_dma_chan, dma_complete_handler);
 }
@@ -392,7 +420,11 @@ void pio_rgb_init(pio_rgb_info_t *info, pio_rgb_pin_t *pin)
     uint hsync_offset = pio_add_program(RGB_SYNC_PIO, &hsync_program);
     uint vsync_offset = pio_add_program(RGB_SYNC_PIO, &vsync_program);
     uint rgb_de_offset = pio_add_program(RGB_COLOR_DATA_PIO, &rgb_de_program);
+    #ifdef FLIP565
+    uint rgb_offset = pio_add_program(RGB_COLOR_DATA_PIO, &rgb_pair_program);
+#else
     uint rgb_offset = pio_add_program(RGB_COLOR_DATA_PIO, &rgb_program);
+#endif
 
     // 中文：初始化pio 程序
     // English: Initialize pio program
@@ -407,8 +439,13 @@ void pio_rgb_init(pio_rgb_info_t *info, pio_rgb_pin_t *pin)
     pio_sm_put_blocking(RGB_SYNC_PIO, vsync_sm, info->height - 1);
     
     pio_sm_put_blocking(RGB_COLOR_DATA_PIO, rgb_de_sm, info->height - 1);
-    pio_sm_put_blocking(RGB_COLOR_DATA_PIO, rgb_sm, info->width - 1);
+    pio_sm_put_blocking(RGB_COLOR_DATA_PIO, rgb_sm, info->width/2 - 1);
 
+    pio_sm_exec(RGB_COLOR_DATA_PIO,rgb_de_sm,pio_encode_pull(false,true));
+#ifdef FLIP565
+    pio_sm_exec(RGB_COLOR_DATA_PIO,rgb_sm,pio_encode_pull(false,true));
+    pio_sm_exec(RGB_COLOR_DATA_PIO,rgb_sm,pio_encode_mov(pio_y,pio_osr));
+#endif
     pio_enable_sm_mask_in_sync(RGB_COLOR_DATA_PIO, ((1u << rgb_de_sm) | (1u << rgb_sm)));
     pio_enable_sm_mask_in_sync(RGB_SYNC_PIO, ((1u << hsync_sm) | (1u << vsync_sm)));
 
