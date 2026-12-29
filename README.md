@@ -17,6 +17,7 @@ The 200 MHz build is overclocked without a voltage change. See [build instructio
 Connect a USB-C data cable. Hold BOOT, tap RST, release BOOT. Copy the UF2 to the mounted drive. This replaces the installed program. Keep the board still during calibration.
 
 ![Portal 21 Deck](Portal-21-Preview.png)
+<img width="633" height="1112" alt="image" src="https://github.com/user-attachments/assets/3ce3577b-a25d-4d07-8e4c-010ac2e529d0" />
 
 ## Graphics → Options
 
