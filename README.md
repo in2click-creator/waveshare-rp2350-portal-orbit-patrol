@@ -1,3 +1,7 @@
+
+
+https://github.com/user-attachments/assets/123c3161-9849-4a7b-9635-897705272a87
+
 # PORTAL: Orbit Patrol · 21 Deck
 
 English | [Русский](README_RU.md) · [Version history 01–21 (RU)](CHANGELOG.md)
